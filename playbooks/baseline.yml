@@ -1,0 +1,14 @@
+---
+# Apply the server baseline for real.
+# For drift detection without changes, use drift-report.yml instead.
+- name: Enforce server baseline
+  hosts: baseline
+  become: true
+  gather_facts: true
+
+  # Roll out gradually; abort the batch if any host fails.
+  serial: "25%"
+  any_errors_fatal: true
+
+  roles:
+    - role: baseline

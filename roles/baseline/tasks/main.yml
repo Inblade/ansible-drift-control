@@ -1,0 +1,140 @@
+---
+# All tasks are written to be check-mode safe and diff-friendly:
+# drift-report.yml runs this exact role with check_mode + diff forced.
+
+# --- Kernel tuning -----------------------------------------------------------
+- name: Apply baseline sysctl values
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: "{{ baseline_sysctl_file }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop: "{{ baseline_sysctl | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+
+# --- Time sync (chrony) ------------------------------------------------------
+- name: Install chrony
+  ansible.builtin.package:
+    name: chrony
+    state: present
+
+- name: Configure chrony
+  ansible.builtin.copy:
+    dest: "{{ baseline_chrony_conf_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline role). Manual edits will be reverted.
+      {% for pool in baseline_ntp_pools %}
+      pool {{ pool }} iburst
+      {% endfor %}
+      driftfile {{ baseline_chrony_driftfile }}
+      makestep {{ baseline_chrony_makestep }}
+      rtcsync
+      leapsectz right/UTC
+      logdir /var/log/chrony
+  register: baseline_chrony_conf
+
+- name: Restart chrony after config change
+  ansible.builtin.service:
+    name: "{{ baseline_chrony_service }}"
+    state: restarted
+  when: baseline_chrony_conf is changed
+
+- name: Ensure chrony is enabled and running
+  ansible.builtin.service:
+    name: "{{ baseline_chrony_service }}"
+    state: started
+    enabled: true
+
+# --- node_exporter -----------------------------------------------------------
+- name: Create node_exporter system user
+  ansible.builtin.user:
+    name: "{{ baseline_node_exporter_user }}"
+    system: true
+    shell: /bin/false
+    create_home: false
+
+- name: Create node_exporter install directory
+  ansible.builtin.file:
+    path: "{{ baseline_node_exporter_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check currently installed node_exporter release
+  ansible.builtin.stat:
+    path: "{{ baseline_node_exporter_root }}/node_exporter-{{ baseline_node_exporter_version }}.linux-amd64/node_exporter"
+  register: baseline_nx_binary
+
+- name: Download node_exporter release tarball
+  ansible.builtin.get_url:
+    url: "https://github.com/prometheus/node_exporter/releases/download/v{{ baseline_node_exporter_version }}/node_exporter-{{ baseline_node_exporter_version }}.linux-amd64.tar.gz"
+    dest: "{{ baseline_node_exporter_root }}/node_exporter-{{ baseline_node_exporter_version }}.linux-amd64.tar.gz"
+    checksum: "{{ baseline_node_exporter_checksum }}"
+    mode: "0644"
+  when: not baseline_nx_binary.stat.exists
+
+- name: Unpack node_exporter release
+  ansible.builtin.unarchive:
+    src: "{{ baseline_node_exporter_root }}/node_exporter-{{ baseline_node_exporter_version }}.linux-amd64.tar.gz"
+    dest: "{{ baseline_node_exporter_root }}"
+    remote_src: true
+    creates: "{{ baseline_node_exporter_root }}/node_exporter-{{ baseline_node_exporter_version }}.linux-amd64/node_exporter"
+  # Cannot unpack in check mode when the tarball was never downloaded;
+  # the get_url task above already reports the pending install as drift.
+  when: not baseline_nx_binary.stat.exists and not ansible_check_mode
+
+- name: Link node_exporter binary into PATH
+  ansible.builtin.file:
+    src: "{{ baseline_node_exporter_root }}/node_exporter-{{ baseline_node_exporter_version }}.linux-amd64/node_exporter"
+    dest: /usr/local/bin/node_exporter
+    state: link
+    force: true
+    follow: false
+
+- name: Install node_exporter systemd unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/node_exporter.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline role). Manual edits will be reverted.
+      [Unit]
+      Description=Prometheus Node Exporter
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User={{ baseline_node_exporter_user }}
+      Group={{ baseline_node_exporter_user }}
+      ExecStart=/usr/local/bin/node_exporter --web.listen-address={{ baseline_node_exporter_listen }}
+      Restart=on-failure
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectHome=true
+      ProtectSystem=strict
+
+      [Install]
+      WantedBy=multi-user.target
+  register: baseline_nx_unit
+
+- name: Restart node_exporter after unit change
+  ansible.builtin.systemd_service:
+    name: node_exporter
+    state: restarted
+    daemon_reload: true
+  when: baseline_nx_unit is changed and not ansible_check_mode
+
+- name: Ensure node_exporter is enabled and running
+  ansible.builtin.systemd_service:
+    name: node_exporter
+    state: started
+    enabled: true
+  when: not ansible_check_mode or baseline_nx_binary.stat.exists

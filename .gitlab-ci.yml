@@ -1,0 +1,84 @@
+---
+# Drift-control pipeline:
+#   lint        - always, on merge requests and default branch
+#   drift-check - nightly schedule (--check --diff, fails when drift found)
+#   remediate   - manual gate on the same scheduled pipeline, after review
+#
+# Create a pipeline schedule (e.g. 02:00 nightly) with DRIFT_CHECK=true.
+# SSH_PRIVATE_KEY and ANSIBLE_VAULT_PASSWORD come from protected CI variables.
+
+stages:
+  - lint
+  - check
+  - remediate
+
+default:
+  image: registry.gitlab.com/dkochetov/ci-images/ansible:2.17
+  before_script:
+    - eval "$(ssh-agent -s)"
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - echo "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+    - ansible-galaxy collection install ansible.posix community.general
+
+ansible-lint:
+  stage: lint
+  before_script: []
+  script:
+    - ansible-lint playbooks/ roles/
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+drift-check:
+  stage: check
+  variables:
+    ANSIBLE_FORCE_COLOR: "false"
+  script:
+    - ansible-playbook playbooks/drift-report.yml
+        -i inventory/production.ini
+        | tee drift-report.txt
+    # The playbook forces check mode, so nothing was changed on the hosts.
+    # Fail the job when any host reports pending changes => red pipeline = drift.
+    - |
+      if grep -E 'changed=[1-9][0-9]*' drift-report.txt; then
+        echo "Configuration drift detected. Review drift-report.txt artifact."
+        exit 1
+      fi
+      echo "No drift detected."
+  artifacts:
+    when: always
+    paths:
+      - drift-report.txt
+    expire_in: 30 days
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $DRIFT_CHECK == "true"
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+      allow_failure: true
+
+remediate:
+  stage: remediate
+  script:
+    - ansible-playbook playbooks/baseline.yml
+        -i inventory/production.ini
+        --diff
+        | tee remediation-log.txt
+  artifacts:
+    when: always
+    paths:
+      - remediation-log.txt
+    expire_in: 90 days
+  rules:
+    # Only offered after a drift check ran in the same pipeline; a human
+    # reviews the drift report artifact, then clicks Run.
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $DRIFT_CHECK == "true"
+      when: manual
+      allow_failure: true
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+      allow_failure: true
+  environment:
+    name: production
+    action: access
+  resource_group: production-fleet

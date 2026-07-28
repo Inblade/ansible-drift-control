@@ -1,0 +1,27 @@
+# Real inventories contain hostnames and credentials; only the example is committed.
+inventory/*.ini
+!inventory/*.example.ini
+
+# Ansible artifacts
+*.retry
+.ansible/
+collections/
+
+# Reports produced by CI or local runs
+drift-report.txt
+remediation-log.txt
+
+# Vault password files and secrets
+.vault_pass*
+*.pem
+*.key
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Python virtualenvs
+.venv/
+venv/
+__pycache__/

@@ -1,0 +1,25 @@
+---
+# Drift detection: runs the exact same baseline role, but check mode and diff
+# are forced at play level, so this playbook can NEVER change a host —
+# even if someone forgets the --check flag.
+#
+# CI captures stdout as the drift report artifact and greps the recap for
+# "changed=" to decide whether drift exists (see .gitlab-ci.yml).
+- name: Report configuration drift against baseline
+  hosts: baseline
+  become: true
+  gather_facts: true
+
+  check_mode: true
+  diff: true
+
+  roles:
+    - role: baseline
+
+  post_tasks:
+    - name: Summarize drift for this host
+      ansible.builtin.debug:
+        msg: >-
+          Drift check finished on {{ inventory_hostname }}.
+          Review the task diffs above; any task reported as 'changed'
+          means this host has drifted from baseline.
