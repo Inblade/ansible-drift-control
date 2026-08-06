@@ -13,7 +13,7 @@ stages:
   - remediate
 
 default:
-  image: registry.gitlab.com/dkochetov/ci-images/ansible:2.17
+  image: registry.gitlab.com/your-group/ci-images/ansible:2.17
   before_script:
     - eval "$(ssh-agent -s)"
     - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
